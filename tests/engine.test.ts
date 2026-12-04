@@ -65,7 +65,7 @@ test("detects and removes a semi-transparent 48px sparkle", () => {
   assert.ok(det.ncc > 0.95, `expected strong match, got ${det.ncc}`);
 
   const opacity = clean(img, DEFAULTS, det).opacity;
-  assert.equal(opacity, 0.62);
+  assert.ok(Math.abs(opacity - 0.62) < 0.04, `expected ~0.62, got ${opacity}`);
   const err = errors(img, orig, x0, y0, size);
   assert.ok(err.mean < 0.6, `mean error too high: ${err.mean.toFixed(2)}`);
   assert.ok(err.max < 12, `max error too high: ${err.max}`);
@@ -82,11 +82,39 @@ test("detects and removes a near-solid 48px sparkle", () => {
   assert.equal(det.y, y0);
 
   const opacity = clean(img, DEFAULTS, det).opacity;
-  assert.equal(opacity, 1);
+  assert.ok(opacity > 0.97, `expected a solid stamp, got ${opacity}`);
   const err = errors(img, orig, x0, y0, size);
   assert.ok(err.mean < 2, `mean error too high: ${err.mean.toFixed(2)}`);
   assert.ok(err.max < 30, `max error too high: ${err.max}`);
   console.log(`  near-solid: mean ${err.mean.toFixed(2)}, max ${err.max}`);
+});
+
+test("measures a faint 0.30 stamp instead of assuming 0.62", () => {
+  resetCustom();
+  const w = 1376, h = 768, size = 48;
+  const orig = noisy(w, h), img: Img = { data: orig.data.slice(), width: w, height: h };
+  const margin = Math.floor((size * 2) / 3), x0 = w - margin - size, y0 = h - margin - size;
+  const a = alphaMap(size, 1);
+  for (let j = 0; j < size; j++) for (let i = 0; i < size; i++) {
+    const o = ((y0 + j) * w + x0 + i) * 4, al = Math.min(a[j * size + i] * 0.3, 0.99);
+    for (let c = 0; c < 3; c++) img.data[o + c] = img.data[o + c] * (1 - al) + 255 * al;
+  }
+  const det = detect(img, DEFAULTS);
+  assert.equal(det.found, true);
+  const opacity = clean(img, DEFAULTS, det).opacity;
+  assert.ok(Math.abs(opacity - 0.3) < 0.04, `expected ~0.30, got ${opacity}`);
+  const err = errors(img, orig, x0, y0, size);
+  assert.ok(err.mean < 0.6, `mean error too high: ${err.mean.toFixed(2)}`);
+  assert.ok(err.max < 12, `max error too high: ${err.max}`);
+  // A guessed 0.62 would darken the whole core; make sure we did not.
+  let worstDark = 0;
+  for (let j = 0; j < size; j++) for (let i = 0; i < size; i++) {
+    if (a[j * size + i] < 0.9) continue;
+    const o = ((y0 + j) * w + x0 + i) * 4;
+    for (let c = 0; c < 3; c++) worstDark = Math.max(worstDark, orig.data[o + c] - img.data[o + c]);
+  }
+  assert.ok(worstDark < 10, `faint stamp left a dark ghost: ${worstDark}`);
+  console.log(`  faint: opacity ${opacity.toFixed(2)}, mean ${err.mean.toFixed(2)}, max ${err.max}`);
 });
 
 function resampleMap(base: Float32Array, bs: number, size: number) {
@@ -167,6 +195,42 @@ test("learns the exact logo alpha from a black-background reference", () => {
   for (let k = 0; k < truth.length; k++) maxd = Math.max(maxd, Math.abs(got[k] - truth[k]));
   assert.ok(maxd < 0.08, `calibrated map deviates by ${maxd.toFixed(3)}`);
   console.log(`  calibration: size ${learned.size}, max deviation ${maxd.toFixed(3)}`);
+});
+
+test("a faint stamp on a dark background leaves no dark ghost", () => {
+  resetCustom();
+  // The real-world failure: a Gemini sparkle at ~30% opacity over a dark street.
+  const w = 1376, h = 768, size = 48;
+  const data = new Uint8ClampedArray(w * h * 4);
+  let s = 987654;
+  const rnd = () => (s = (s * 1664525 + 1013904223) >>> 0) / 2 ** 32;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const v = 20 + 8 * Math.sin(x / 53) * Math.cos(y / 41) + rnd() * 6, o = (y * w + x) * 4;
+    data[o] = v; data[o + 1] = v * 1.1; data[o + 2] = v * 1.3; data[o + 3] = 255;
+  }
+  const orig: Img = { data: data.slice(), width: w, height: h };
+  const img: Img = { data, width: w, height: h };
+  const margin = Math.floor((size * 2) / 3), x0 = w - margin - size, y0 = h - margin - size;
+  const a = alphaMap(size, 1);
+  for (let j = 0; j < size; j++) for (let i = 0; i < size; i++) {
+    const o = ((y0 + j) * w + x0 + i) * 4, al = Math.min(a[j * size + i] * 0.3, 0.99);
+    for (let c = 0; c < 3; c++) img.data[o + c] = img.data[o + c] * (1 - al) + 255 * al;
+  }
+  const det = detect(img, DEFAULTS);
+  assert.equal(det.found, true);
+  const opacity = clean(img, DEFAULTS, det).opacity;
+  assert.ok(Math.abs(opacity - 0.3) < 0.04, `expected ~0.30, got ${opacity}`);
+
+  const err = errors(img, orig, x0, y0, size);
+  assert.ok(err.mean < 1.2, `mean error too high: ${err.mean.toFixed(2)}`);
+  // The old bug darkened the whole core. Nothing may be darker than the source.
+  let darkest = 0;
+  for (let j = 0; j < size; j++) for (let i = 0; i < size; i++) {
+    const o = ((y0 + j) * w + x0 + i) * 4;
+    for (let c = 0; c < 3; c++) darkest = Math.max(darkest, orig.data[o + c] - img.data[o + c]);
+  }
+  assert.ok(darkest < 12, `faint stamp left a dark ghost: ${darkest}`);
+  console.log(`  faint on dark: opacity ${opacity.toFixed(2)}, mean ${err.mean.toFixed(2)}, darkest ${darkest}`);
 });
 
 test("calibration ignores other bright content near the corner", () => {

@@ -425,9 +425,10 @@ export default function App() {
           <label className="l" htmlFor="stamp-opacity">Stamp opacity</label>
           <select id="stamp-opacity" value={st.opacity}
             onChange={(e) => patch({ opacity: +e.target.value })}>
-            <option value={0}>Auto-pick (1.0 vs 0.62)</option>
+            <option value={0}>Auto (measured from image)</option>
             <option value={1}>1.0 (solid)</option>
             <option value={0.62}>0.62 (semi-transparent)</option>
+            <option value={0.3}>0.30 (faint)</option>
           </select>
         </div>
       </div>
